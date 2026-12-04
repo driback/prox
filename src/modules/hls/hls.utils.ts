@@ -1,19 +1,21 @@
-type UrlParts = {
+interface UrlParts {
   baseUrl: string;
   search: string;
-};
+}
 
-const MPEGURL_REGEX = /mpegurl|m3u8/i;
-const GENERIC_URI_REGEX = /URI\s*=\s*"([^"]+)"/g; 
+const MPEGURL_REGEX = /mpegurl|m3u8/iu;
+const GENERIC_URI_REGEX = /URI\s*=\s*"(?<uri>[^"]+)"/gu;
 const REWRITE_PREFIX = "/hls?url=";
 
 export const createEmptyStream = (): ReadableStream<Uint8Array> =>
   new ReadableStream({
-    start(controller) { controller.close(); },
+    start(controller) {
+      controller.close();
+    },
   });
 
-export const isAbsoluteUrl = (url: string): boolean => 
-  url.startsWith('https://') || url.startsWith('http://');
+export const isAbsoluteUrl = (url: string): boolean =>
+  url.startsWith("https://") || url.startsWith("http://");
 
 export const createProxyUrl = (target: string): string =>
   `${REWRITE_PREFIX}${encodeURIComponent(target)}`;
@@ -21,7 +23,7 @@ export const createProxyUrl = (target: string): string =>
 export const extractUrlParts = (finalUrl: string): UrlParts => {
   try {
     const url = new URL(finalUrl);
-    const pathname = url.pathname.substring(0, url.pathname.lastIndexOf("/") + 1);
+    const pathname = url.pathname.slice(0, url.pathname.lastIndexOf("/") + 1);
     return {
       baseUrl: `${url.origin}${pathname}`,
       search: url.search,
@@ -33,29 +35,31 @@ export const extractUrlParts = (finalUrl: string): UrlParts => {
 
 export const buildCompleteUrl = (lineUri: string, parts: UrlParts): string => {
   let resolvedUrl: string;
-  
-  const isAbsolute = lineUri.startsWith('h') && (lineUri.startsWith('https://') || lineUri.startsWith('http://'));
-  
+
+  const isAbsolute =
+    lineUri.startsWith("h") &&
+    (lineUri.startsWith("https://") || lineUri.startsWith("http://"));
+
   if (isAbsolute) {
     resolvedUrl = lineUri;
   } else {
     const firstChar = lineUri.charCodeAt(0);
-    
+
     if (firstChar === 47 || firstChar === 46) {
-        try {
-            resolvedUrl = new URL(lineUri, parts.baseUrl).href;
-        } catch {
-            resolvedUrl = lineUri;
-        }
+      try {
+        resolvedUrl = new URL(lineUri, parts.baseUrl).href;
+      } catch {
+        resolvedUrl = lineUri;
+      }
     } else {
-        resolvedUrl = parts.baseUrl + lineUri;
+      resolvedUrl = parts.baseUrl + lineUri;
     }
   }
 
   if (parts.search) {
-    const tokenClean = parts.search.substring(1); 
+    const tokenClean = parts.search.slice(1);
     if (!resolvedUrl.includes(tokenClean)) {
-      const separator = resolvedUrl.includes('?') ? '&' : '?';
+      const separator = resolvedUrl.includes("?") ? "&" : "?";
       resolvedUrl += separator + tokenClean;
     }
   }
@@ -70,11 +74,11 @@ const processLine = (line: string, parts: UrlParts): string => {
   if (!cleanLine) return line;
 
   if (cleanLine.charCodeAt(0) === 35) {
-    if (!cleanLine.includes('URI=')) {
-        return cleanLine;
+    if (!cleanLine.includes("URI=")) {
+      return cleanLine;
     }
 
-    return cleanLine.replace(GENERIC_URI_REGEX, (_, uri) => {
+    return cleanLine.replace(GENERIC_URI_REGEX, (_, { uri }) => {
       const fullUrl = buildCompleteUrl(uri, parts);
       return `URI="${createProxyUrl(fullUrl)}"`;
     });
@@ -86,21 +90,21 @@ const processLine = (line: string, parts: UrlParts): string => {
 const createHlsTransformer = (parts: UrlParts) => {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
-  let buffer = '';
+  let buffer = "";
 
   return new TransformStream({
     transform(chunk, controller) {
       buffer += decoder.decode(chunk, { stream: true });
-      
-      let boundary = buffer.indexOf('\n');
+
+      let boundary = buffer.indexOf("\n");
       while (boundary !== -1) {
         const line = buffer.slice(0, boundary);
         buffer = buffer.slice(boundary + 1);
-        
+
         const processed = processLine(line, parts);
-        controller.enqueue(encoder.encode(processed + '\n'));
-        
-        boundary = buffer.indexOf('\n');
+        controller.enqueue(encoder.encode(`${processed}\n`));
+
+        boundary = buffer.indexOf("\n");
       }
     },
     flush(controller) {
@@ -124,8 +128,8 @@ export const processResponseBody = (
     return stream;
   }
 
-  const contentLength = response.headers.get('Content-Length');
-  if (contentLength && parseInt(contentLength) > 1024 * 1024 * 10) {
+  const contentLength = response.headers.get("Content-Length");
+  if (contentLength && Number.parseInt(contentLength, 10) > 1024 * 1024 * 10) {
     return stream;
   }
 
