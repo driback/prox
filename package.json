@@ -28,8 +28,12 @@
   },
   "pnpm": {
     "overrides": {
-      "tar": "^8.0.2",
       "minimatch": "^11.0.8"
-    }
+    },
+    "onlyBuiltDependencies": [
+      "@fastly/js-compute",
+      "esbuild",
+      "workerd"
+    ]
   }
 }

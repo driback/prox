@@ -1,4 +1,0 @@
-allowBuilds:
-  "@fastly/js-compute": true
-  esbuild: true
-  workerd: true

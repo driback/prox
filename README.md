@@ -19,6 +19,10 @@ Fetches an HLS playlist, rewrites every URI it contains so playback continues th
 
 Proxies a single media file. Only `http`/`https` targets whose response has a known media content type (video, audio, image) are served; anything else is rejected with `415`.
 
+## Known build-time advisories
+
+`pnpm audit` reports `node-tar` advisories from `@fastly/js-compute`'s toolchain dependency. These are accepted: `tar` runs only during local builds to extract Fastly's published toolchain archives over HTTPS, and no patched version (`>=8.0.0`) is compatible with the current toolchain.
+
 ## API key
 
 When the `API_KEY` environment variable is set, every request must include the key via the `X-API-Key` header or the `key` query parameter; otherwise the proxy responds with `401`. When the variable is not set, authentication is disabled.
