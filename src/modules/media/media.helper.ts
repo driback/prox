@@ -1,5 +1,5 @@
-export const processResponseBody = (response: Response) => {
-  return new ReadableStream({
+export const processResponseBody = (response: Response) =>
+  new ReadableStream({
     start(controller) {
       const reader = response.body?.getReader();
       if (!reader) {
@@ -19,7 +19,7 @@ export const processResponseBody = (response: Response) => {
             pump();
           })
           .catch((err) => {
-            console.error('Stream error:', err);
+            console.error("Stream error:", err);
             controller.error(err);
           });
       };
@@ -27,4 +27,3 @@ export const processResponseBody = (response: Response) => {
       pump();
     },
   });
-};

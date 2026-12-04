@@ -1,17 +1,4 @@
 {
-  "dependencies": {
-    "@fastly/compute-js-context": "^0.5.5",
-    "@fastly/hono-fastly-compute": "^0.3.1",
-    "@fastly/js-compute": "^3.35.1",
-    "hono": "^4.11.5"
-  },
-  "devDependencies": {
-    "@biomejs/biome": "2.3.11",
-    "@cloudflare/workers-types": "^4.20260123.0",
-    "typescript": "^5.9.3",
-    "ultracite": "^7.0.12",
-    "wrangler": "4.60.0"
-  },
   "name": "proxy",
   "scripts": {
     "build:fastly": "js-compute-runtime src/index.fastly.ts bin/main.wasm",
@@ -23,5 +10,18 @@
     "lint": "biome lint",
     "start:fastly": "fastly compute serve",
     "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fastly/compute-js-context": "^0.6.1",
+    "@fastly/hono-fastly-compute": "^0.4.0",
+    "@fastly/js-compute": "^4.4.2",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@cloudflare/workers-types": "^5.20261202.1",
+    "typescript": "^7.0.2",
+    "ultracite": "^8.3.2",
+    "wrangler": "4.171.0"
   }
 }
