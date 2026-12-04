@@ -19,10 +19,34 @@ Fetches an HLS playlist, rewrites every URI it contains so playback continues th
 
 Proxies a single media file. Only `http`/`https` targets whose response has a known media content type (video, audio, image) are served; anything else is rejected with `415`.
 
+## API key
+
+When the `API_KEY` environment variable is set, every request must include the key via the `X-API-Key` header or the `key` query parameter; otherwise the proxy responds with `401`. When the variable is not set, authentication is disabled.
+
+Keys are compared timing-safely. For HLS playback, pass the key as a query parameter (`/hls?key=...&url=...`): the proxy automatically appends it to every rewritten URI in the playlist, so segments and keys authenticate without custom headers.
+
+### Cloudflare Workers
+
+```bash
+wrangler secret put API_KEY   # production
+```
+
+For local development, create a `.dev.vars` file (gitignored):
+
+```
+API_KEY=dev-secret
+```
+
+### Fastly Compute
+
+The Fastly Compute runtime does not provide environment variables; authentication only applies on Cloudflare unless the value is provided by the platform integration.
+
 ## Security notes
 
 - Only `http` and `https` target URLs are accepted; other schemes are rejected with `400`.
-- The service is an open proxy by design: any host reachable over HTTP(S) can be fetched through it. If you need to restrict usage, add an allowlist of upstream hosts before deploying publicly.
+- `/hls` sanitizes upstream content types: unknown types are served as `application/octet-stream` with `X-Content-Type-Options: nosniff`, so upstream HTML can never execute on the proxy domain.
+- Query strings from the playlist URL (e.g. auth tokens) are only propagated to rewritten URIs on the same origin; they are never sent to third-party hosts referenced by the playlist.
+- Optional API key: set the `API_KEY` environment variable to require authentication on every endpoint (see below).
 
 ## Tech stack
 

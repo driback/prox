@@ -7,17 +7,22 @@ import {
 } from "./hls.utils";
 
 describe("extractUrlParts", () => {
-  it("extracts base url and search", () => {
+  it("extracts base url, origin and search", () => {
     expect(
       extractUrlParts("https://example.com/live/master.m3u8?token=abc")
     ).toEqual({
       baseUrl: "https://example.com/live/",
+      origin: "https://example.com",
       search: "?token=abc",
     });
   });
 
   it("returns empty parts for invalid url", () => {
-    expect(extractUrlParts("not-a-url")).toEqual({ baseUrl: "", search: "" });
+    expect(extractUrlParts("not-a-url")).toEqual({
+      baseUrl: "",
+      origin: "",
+      search: "",
+    });
   });
 });
 
@@ -46,22 +51,28 @@ describe("buildCompleteUrl", () => {
     );
   });
 
-  it("resolves protocol-relative segments", () => {
+  it("resolves protocol-relative segments without cross-origin params", () => {
     expect(buildCompleteUrl("//other.example.com/seg1.ts", parts)).toBe(
-      "https://other.example.com/seg1.ts?token=abc"
+      "https://other.example.com/seg1.ts"
     );
   });
 
-  it("keeps absolute urls and merges missing query params", () => {
+  it("keeps same-origin absolute urls and merges missing query params", () => {
+    expect(
+      buildCompleteUrl("https://cdn.example.com/vod/seg1.ts?sig=xyz", parts)
+    ).toBe("https://cdn.example.com/vod/seg1.ts?sig=xyz&token=abc");
+  });
+
+  it("does not propagate query params to other origins", () => {
     expect(
       buildCompleteUrl("https://mirror.example.com/seg1.ts?sig=xyz", parts)
-    ).toBe("https://mirror.example.com/seg1.ts?sig=xyz&token=abc");
+    ).toBe("https://mirror.example.com/seg1.ts?sig=xyz");
   });
 
   it("does not duplicate params already present", () => {
     expect(
-      buildCompleteUrl("https://mirror.example.com/seg1.ts?token=def", parts)
-    ).toBe("https://mirror.example.com/seg1.ts?token=def");
+      buildCompleteUrl("https://cdn.example.com/live/seg1.ts?token=def", parts)
+    ).toBe("https://cdn.example.com/live/seg1.ts?token=def");
   });
 });
 

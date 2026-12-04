@@ -6,7 +6,58 @@ import { processResponseBody } from "./hls.utils";
 const MPEGURL_CONTENT_TYPE_REGEX =
   /application\/vnd\.apple\.mpegurl|audio\/mpegurl/iu;
 
+const HLS_CONTENT_TYPES = new Set([
+  "video/mp2t",
+  "video/mp4",
+  "audio/aac",
+  "audio/mp4",
+  "audio/mpeg",
+  "text/vtt",
+  "application/octet-stream",
+]);
+
 const factory = createFactory();
+
+const sanitizeContentType = (
+  isM3u8: boolean,
+  contentType: string,
+  upstreamType: string | undefined
+): string =>
+  isM3u8 || HLS_CONTENT_TYPES.has(upstreamType || "")
+    ? contentType
+    : "application/octet-stream";
+
+const buildHlsHeaders = (
+  upstream: Response,
+  responseContentType: string,
+  isM3u8: boolean
+): Headers => {
+  const headers = new Headers({
+    "Content-Type": responseContentType,
+    "X-Content-Type-Options": "nosniff",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range",
+    "Content-Disposition": "inline",
+    "Accept-Ranges": "bytes",
+    Vary: "Origin, Range",
+    "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+    Pragma: "no-cache",
+    Expires: "0",
+  });
+
+  for (const key of ["Content-Range", "Last-Modified", "ETag"]) {
+    const value = upstream.headers.get(key);
+    if (value) headers.set(key, value);
+  }
+
+  const upstreamEncoding = upstream.headers.get("Content-Encoding");
+  const upstreamLen = upstream.headers.get("Content-Length");
+
+  if (!isM3u8 && upstreamLen && !upstreamEncoding) {
+    headers.set("Content-Length", upstreamLen);
+  }
+
+  return headers;
+};
 
 export const HlsController = factory.createHandlers(async (c) => {
   const rawUrl = c.req.query("url");
@@ -63,30 +114,19 @@ export const HlsController = factory.createHandlers(async (c) => {
       ? "application/vnd.apple.mpegurl"
       : upstreamType || "video/mp2t";
 
-    const headers = new Headers({
-      "Content-Type": contentType,
-      "Access-Control-Expose-Headers": "Content-Length, Content-Range",
-      "Content-Disposition": "inline",
-      "Accept-Ranges": "bytes",
-      Vary: "Origin, Range",
-      "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
-      Pragma: "no-cache",
-      Expires: "0",
-    });
+    const responseContentType = sanitizeContentType(
+      isM3u8,
+      contentType,
+      upstreamType
+    );
+    const headers = buildHlsHeaders(upstream, responseContentType, isM3u8);
 
-    for (const key of ["Content-Range", "Last-Modified", "ETag"]) {
-      const value = upstream.headers.get(key);
-      if (value) headers.set(key, value);
-    }
-
-    const upstreamEncoding = upstream.headers.get("Content-Encoding");
-    const upstreamLen = upstream.headers.get("Content-Length");
-
-    if (!isM3u8 && upstreamLen && !upstreamEncoding) {
-      headers.set("Content-Length", upstreamLen);
-    }
-
-    const stream = processResponseBody(upstream, contentType, finalUrl);
+    const stream = processResponseBody(
+      upstream,
+      contentType,
+      finalUrl,
+      c.req.query("key") ?? undefined
+    );
 
     return new Response(stream, {
       status: upstream.status as 200 | 206,
