@@ -1,5 +1,6 @@
 import { createFactory } from "hono/factory";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { parseTargetUrl } from "../../url";
 import { processResponseBody } from "./hls.utils";
 
 const MPEGURL_CONTENT_TYPE_REGEX =
@@ -11,10 +12,8 @@ export const HlsController = factory.createHandlers(async (c) => {
   const rawUrl = c.req.query("url");
   if (!rawUrl) return c.text("No URL provided", 400);
 
-  let targetUrl: URL;
-  try {
-    targetUrl = new URL(rawUrl);
-  } catch {
+  const targetUrl = parseTargetUrl(rawUrl);
+  if (!targetUrl) {
     return c.text("Invalid URL provided", 400);
   }
 
@@ -56,8 +55,9 @@ export const HlsController = factory.createHandlers(async (c) => {
       .toLowerCase();
 
     const isM3u8 =
-      finalUrl.includes(".m3u8") ||
-      (upstreamType && MPEGURL_CONTENT_TYPE_REGEX.test(upstreamType));
+      new URL(finalUrl).pathname.endsWith(".m3u8") ||
+      (upstreamType !== undefined &&
+        MPEGURL_CONTENT_TYPE_REGEX.test(upstreamType));
 
     const contentType = isM3u8
       ? "application/vnd.apple.mpegurl"
@@ -65,7 +65,6 @@ export const HlsController = factory.createHandlers(async (c) => {
 
     const headers = new Headers({
       "Content-Type": contentType,
-      "Access-Control-Allow-Origin": "*",
       "Access-Control-Expose-Headers": "Content-Length, Content-Range",
       "Content-Disposition": "inline",
       "Accept-Ranges": "bytes",

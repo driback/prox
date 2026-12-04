@@ -1,13 +1,19 @@
 import { createFactory } from "hono/factory";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { parseTargetUrl } from "../../url";
 import { MAX_FILE_SIZE, MEDIA_CONTENT_TYPES } from "./media.constant";
 import { processResponseBody } from "./media.helper";
 
 const factory = createFactory();
 
 export const MediaController = factory.createHandlers(async (c) => {
-  const targetUrl = c.req.query("url");
-  if (!targetUrl) return c.text("No URL provided", 400);
+  const rawUrl = c.req.query("url");
+  if (!rawUrl) return c.text("No URL provided", 400);
+
+  const targetUrl = parseTargetUrl(rawUrl);
+  if (!targetUrl) {
+    return c.text("Invalid URL provided", 400);
+  }
 
   const rangeHeader = c.req.header("range");
 
@@ -25,7 +31,7 @@ export const MediaController = factory.createHandlers(async (c) => {
   fetchOptions.signal = controller.signal;
 
   try {
-    const upstream = await fetch(targetUrl, fetchOptions);
+    const upstream = await fetch(targetUrl.href, fetchOptions);
     clearTimeout(timeout);
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -73,8 +79,6 @@ export const MediaController = factory.createHandlers(async (c) => {
   } catch (err) {
     clearTimeout(timeout);
     console.error("Media Proxy Error:", err);
-
-    const message = err instanceof Error ? err.message : "Proxy Error";
-    return c.text(message, 500);
+    return c.text("Proxy Error", 502);
   }
 });

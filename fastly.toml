@@ -1,8 +1,8 @@
 # This file is required for deploying to Fastly Compute.
 manifest_version = 3
 name = "prox-fastly"
-description = "Hono app running on Fastly and Cloudflare"
-authors = ["you@example.com"]
+description = "HLS and media proxy running on Fastly Compute"
+authors = ["driback00@outlook.com"]
 language = "javascript"
 
 [scripts]

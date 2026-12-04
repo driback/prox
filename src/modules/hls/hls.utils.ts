@@ -6,6 +6,7 @@ interface UrlParts {
 const MPEGURL_REGEX = /mpegurl|m3u8/iu;
 const GENERIC_URI_REGEX = /URI\s*=\s*"(?<uri>[^"]+)"/gu;
 const REWRITE_PREFIX = "/hls?url=";
+const MAX_PLAYLIST_SIZE = 10 * 1024 * 1024;
 
 export const createEmptyStream = (): ReadableStream<Uint8Array> =>
   new ReadableStream({
@@ -13,9 +14,6 @@ export const createEmptyStream = (): ReadableStream<Uint8Array> =>
       controller.close();
     },
   });
-
-export const isAbsoluteUrl = (url: string): boolean =>
-  url.startsWith("https://") || url.startsWith("http://");
 
 export const createProxyUrl = (target: string): string =>
   `${REWRITE_PREFIX}${encodeURIComponent(target)}`;
@@ -57,10 +55,17 @@ export const buildCompleteUrl = (lineUri: string, parts: UrlParts): string => {
   }
 
   if (parts.search) {
-    const tokenClean = parts.search.slice(1);
-    if (!resolvedUrl.includes(tokenClean)) {
-      const separator = resolvedUrl.includes("?") ? "&" : "?";
-      resolvedUrl += separator + tokenClean;
+    try {
+      const url = new URL(resolvedUrl);
+      const params = new URLSearchParams(parts.search);
+      for (const [key, value] of params) {
+        if (!url.searchParams.has(key)) {
+          url.searchParams.set(key, value);
+        }
+      }
+      resolvedUrl = url.href;
+    } catch {
+      return resolvedUrl;
     }
   }
 
@@ -78,7 +83,7 @@ const processLine = (line: string, parts: UrlParts): string => {
       return cleanLine;
     }
 
-    return cleanLine.replace(GENERIC_URI_REGEX, (_, { uri }) => {
+    return cleanLine.replace(GENERIC_URI_REGEX, (_, uri) => {
       const fullUrl = buildCompleteUrl(uri, parts);
       return `URI="${createProxyUrl(fullUrl)}"`;
     });
@@ -129,7 +134,7 @@ export const processResponseBody = (
   }
 
   const contentLength = response.headers.get("Content-Length");
-  if (contentLength && Number.parseInt(contentLength, 10) > 1024 * 1024 * 10) {
+  if (contentLength && Number.parseInt(contentLength, 10) > MAX_PLAYLIST_SIZE) {
     return stream;
   }
 

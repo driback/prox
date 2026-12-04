@@ -40,3 +40,6 @@ viceroy.toml
 __input_bundled.js.map
 # typescript incremental cache
 .cache/
+
+# IDX workspace
+.idx/
