@@ -185,5 +185,8 @@ export const processResponseBody = (
   }
 
   const urlParts = extractUrlParts(finalUrl);
+  if (!urlParts.baseUrl) {
+    return stream;
+  }
   return stream.pipeThrough(createHlsTransformer(urlParts, apiKey));
 };

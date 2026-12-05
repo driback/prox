@@ -24,12 +24,40 @@ describe("extractUrlParts", () => {
       search: "",
     });
   });
+
+  it("defaults the baseUrl to the origin when the url has no path", () => {
+    expect(extractUrlParts("https://example.com?token=abc")).toEqual({
+      baseUrl: "https://example.com/",
+      origin: "https://example.com",
+      search: "?token=abc",
+    });
+  });
+
+  it("extracts a root-level playlist", () => {
+    expect(extractUrlParts("https://cdn.example.com/master.m3u8")).toEqual({
+      baseUrl: "https://cdn.example.com/",
+      origin: "https://cdn.example.com",
+      search: "",
+    });
+  });
 });
 
 describe("createProxyUrl", () => {
   it("encodes the target url", () => {
     expect(createProxyUrl("https://example.com/a b.m3u8")).toBe(
       "/hls?url=https%3A%2F%2Fexample.com%2Fa%20b.m3u8"
+    );
+  });
+
+  it("appends an encoded api key when provided", () => {
+    expect(createProxyUrl("https://example.com/seg.ts", "sec ret&key")).toBe(
+      "/hls?url=https%3A%2F%2Fexample.com%2Fseg.ts&key=sec%20ret%26key"
+    );
+  });
+
+  it("omits the key segment when no key is provided", () => {
+    expect(createProxyUrl("https://example.com/seg.ts")).toBe(
+      "/hls?url=https%3A%2F%2Fexample.com%2Fseg.ts"
     );
   });
 });
@@ -67,6 +95,35 @@ describe("buildCompleteUrl", () => {
     expect(
       buildCompleteUrl("https://mirror.example.com/seg1.ts?sig=xyz", parts)
     ).toBe("https://mirror.example.com/seg1.ts?sig=xyz");
+  });
+
+  it("merges query params for the same origin with a port", () => {
+    const ported = extractUrlParts(
+      "https://cdn.example.com:8443/live/master.m3u8?token=abc"
+    );
+    expect(
+      buildCompleteUrl("https://cdn.example.com:8443/seg1.ts?sig=xyz", ported)
+    ).toBe("https://cdn.example.com:8443/seg1.ts?sig=xyz&token=abc");
+  });
+
+  it("does not treat a different port as the same origin", () => {
+    const ported = extractUrlParts(
+      "https://cdn.example.com:8443/live/master.m3u8?token=abc"
+    );
+    expect(
+      buildCompleteUrl("https://cdn.example.com/seg1.ts?sig=xyz", ported)
+    ).toBe("https://cdn.example.com/seg1.ts?sig=xyz");
+  });
+
+  it("resolves parent-directory traversal segments", () => {
+    expect(buildCompleteUrl("../vod/seg1.ts", parts)).toBe(
+      "https://cdn.example.com/vod/seg1.ts?token=abc"
+    );
+  });
+
+  it("keeps relative urls unresolved when parts are empty", () => {
+    const emptyParts = { baseUrl: "", origin: "", search: "" };
+    expect(buildCompleteUrl("segment1.ts", emptyParts)).toBe("segment1.ts");
   });
 
   it("does not duplicate params already present", () => {
@@ -151,5 +208,125 @@ describe("processResponseBody", () => {
     );
 
     await expect(collectStream(stream)).resolves.toBe("");
+  });
+});
+
+describe("processResponseBody chunk boundaries", () => {
+  const streamOf = (chunks: Uint8Array[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+
+  it("rewrites lines split across many small chunks", async () => {
+    const playlist =
+      '#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="enc.key"\n#EXTINF:9.0,\nsegment1.ts\n#EXT-X-ENDLIST\n';
+    const payload = new TextEncoder().encode(playlist);
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < payload.length; i += 7) {
+      chunks.push(payload.slice(i, Math.min(i + 7, payload.length)));
+    }
+
+    const response = new Response(streamOf(chunks), {
+      headers: { "Content-Type": "application/vnd.apple.mpegurl" },
+    });
+    const stream = processResponseBody(
+      response,
+      "application/vnd.apple.mpegurl",
+      "https://cdn.example.com/live/index.m3u8?token=abc"
+    );
+
+    const output = await collectStream(stream);
+    expect(output.split("\n")).toEqual([
+      "#EXTM3U",
+      `#EXT-X-KEY:METHOD=AES-128,URI="/hls?url=${encodeURIComponent(
+        "https://cdn.example.com/live/enc.key?token=abc"
+      )}"`,
+      "#EXTINF:9.0,",
+      `/hls?url=${encodeURIComponent(
+        "https://cdn.example.com/live/segment1.ts?token=abc"
+      )}`,
+      "#EXT-X-ENDLIST",
+      "",
+    ]);
+  });
+
+  it("rewrites an unterminated last line via flush", async () => {
+    const response = new Response(
+      new TextEncoder().encode("#EXTM3U\nsegment1.ts"),
+      { headers: { "Content-Type": "application/vnd.apple.mpegurl" } }
+    );
+    const stream = processResponseBody(
+      response,
+      "application/vnd.apple.mpegurl",
+      "https://cdn.example.com/live/index.m3u8"
+    );
+
+    const output = await collectStream(stream);
+    expect(output.split("\n")).toEqual([
+      "#EXTM3U",
+      `/hls?url=${encodeURIComponent(
+        "https://cdn.example.com/live/segment1.ts"
+      )}`,
+    ]);
+  });
+});
+
+describe("processResponseBody playlist size cap", () => {
+  const playlist = "#EXTM3U\nsegment1.ts\n";
+
+  it("passes playlists over the 10MB cap through without rewriting", async () => {
+    const response = new Response(playlist, {
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Content-Length": String(10 * 1024 * 1024 + 1),
+      },
+    });
+    const stream = processResponseBody(
+      response,
+      "application/vnd.apple.mpegurl",
+      "https://cdn.example.com/live/index.m3u8"
+    );
+
+    await expect(collectStream(stream)).resolves.toBe(playlist);
+  });
+
+  it("rewrites playlists exactly at the cap", async () => {
+    const response = new Response(playlist, {
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Content-Length": String(10 * 1024 * 1024),
+      },
+    });
+    const stream = processResponseBody(
+      response,
+      "application/vnd.apple.mpegurl",
+      "https://cdn.example.com/live/index.m3u8"
+    );
+
+    const output = await collectStream(stream);
+    expect(output).toBe(
+      `#EXTM3U\n/hls?url=${encodeURIComponent(
+        "https://cdn.example.com/live/segment1.ts"
+      )}\n`
+    );
+  });
+});
+
+describe("processResponseBody invalid final url", () => {
+  it("skips rewriting when the final url cannot be parsed", async () => {
+    const playlist = "#EXTM3U\nsegment1.ts\n";
+    const response = new Response(playlist, {
+      headers: { "Content-Type": "application/vnd.apple.mpegurl" },
+    });
+    const stream = processResponseBody(
+      response,
+      "application/vnd.apple.mpegurl",
+      "not-a-url"
+    );
+
+    await expect(collectStream(stream)).resolves.toBe(playlist);
   });
 });

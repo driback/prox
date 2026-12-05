@@ -17,7 +17,8 @@ const createCountingStream = (
 };
 
 export const processResponseBody = (
-  response: Response
+  response: Response,
+  maxBytes: number = MAX_FILE_SIZE
 ): ReadableStream<Uint8Array> => {
   const stream = response.body;
   if (!stream) {
@@ -27,5 +28,5 @@ export const processResponseBody = (
       },
     });
   }
-  return stream.pipeThrough(createCountingStream(MAX_FILE_SIZE));
+  return stream.pipeThrough(createCountingStream(maxBytes));
 };

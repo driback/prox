@@ -56,6 +56,12 @@ describe("GET /media", () => {
     expect(res.status).toBe(400);
     await expect(res.text()).resolves.toBe("Invalid URL provided");
   });
+
+  it("rejects an invalid url", async () => {
+    const res = await app.request("/media?url=not-a-url");
+    expect(res.status).toBe(400);
+    await expect(res.text()).resolves.toBe("Invalid URL provided");
+  });
 });
 
 describe("content-type sanitization", () => {
@@ -109,6 +115,7 @@ describe("api key auth", () => {
   it("rejects a wrong key", async () => {
     const res = await app.request("/?key=wrong", undefined, env);
     expect(res.status).toBe(401);
+    await expect(res.text()).resolves.toBe("Unauthorized");
   });
 
   it("accepts the correct key via query param", async () => {
@@ -124,11 +131,29 @@ describe("api key auth", () => {
       env
     );
     expect(res.status).toBe(200);
+    await expect(res.text()).resolves.toBe("Hono!!");
   });
 
   it("allows requests when API_KEY is not configured", async () => {
     const res = await app.request("/");
     expect(res.status).toBe(200);
+  });
+
+  it("serves CORS preflight without a key when API_KEY is set", async () => {
+    const res = await app.request(
+      "/hls",
+      {
+        method: "OPTIONS",
+        headers: {
+          Origin: "https://player.example.com",
+          "Access-Control-Request-Method": "GET",
+        },
+      },
+      env
+    );
+    expect(res.status).toBe(204);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+    expect(res.headers.get("Access-Control-Allow-Methods")).toContain("GET");
   });
 
   it("propagates the key to rewritten playlist uris", async () => {
@@ -148,7 +173,41 @@ describe("api key auth", () => {
       );
       expect(res.status).toBe(200);
       const body = await res.text();
-      expect(body).toContain("&key=secret-key");
+      expect(body.split("\n")).toEqual([
+        "#EXTM3U",
+        "#EXTINF:9.0,",
+        `/hls?url=${encodeURIComponent(
+          "https://cdn.example.com/live/segment1.ts"
+        )}&key=${encodeURIComponent("secret-key")}`,
+        "",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("encodes keys with special characters when propagating", async () => {
+    const playlist = "#EXTM3U\nsegment1.ts\n";
+    const upstream = new Response(playlist, {
+      headers: { "Content-Type": "application/vnd.apple.mpegurl" },
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(upstream));
+
+    try {
+      const res = await app.request(
+        `/hls?key=${encodeURIComponent(
+          "sec ret&key"
+        )}&url=${encodeURIComponent("https://cdn.example.com/live/index.m3u8")}`,
+        undefined,
+        { API_KEY: "sec ret&key" }
+      );
+      expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body.split("\n")[1]).toBe(
+        `/hls?url=${encodeURIComponent(
+          "https://cdn.example.com/live/segment1.ts"
+        )}&key=${encodeURIComponent("sec ret&key")}`
+      );
     } finally {
       vi.unstubAllGlobals();
     }
