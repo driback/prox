@@ -4,7 +4,6 @@
     "skipLibCheck": true,
     "target": "ESNext",
     "lib": ["ESNext"],
-    "allowJs": true,
     "resolveJsonModule": true,
     "moduleDetection": "force",
     "isolatedModules": true,
@@ -15,15 +14,10 @@
 
     "strict": true,
     "noUncheckedIndexedAccess": true,
-    "checkJs": true,
 
     "moduleResolution": "Bundler",
-    "declaration": true,
-    "declarationMap": true,
-    "emitDeclarationOnly": true,
-    "noEmit": false,
     "module": "ESNext",
-    "types": ["@cloudflare/workers-types/2023-07-01"],
+    "types": ["@cloudflare/workers-types"],
     "jsx": "react-jsx",
     "jsxImportSource": "hono/jsx"
   }
