@@ -1,3 +1,6 @@
+import type { RewriteAuth } from "../../signing";
+import { signTarget } from "../../signing";
+
 interface UrlParts {
   baseUrl: string;
   origin: string;
@@ -20,6 +23,27 @@ export const createProxyUrl = (target: string, apiKey?: string): string =>
   apiKey
     ? `${REWRITE_PREFIX}${encodeURIComponent(target)}&key=${encodeURIComponent(apiKey)}`
     : `${REWRITE_PREFIX}${encodeURIComponent(target)}`;
+
+export const createSignedProxyUrl = (
+  target: string,
+  exp: number,
+  sig: string
+): string =>
+  `${REWRITE_PREFIX}${encodeURIComponent(target)}&exp=${exp}&sig=${sig}`;
+
+// Every rewritten URI goes back through /hls, so it is signed as type
+// "hls" with the expiry of the incoming request. The static key is only
+// propagated in the legacy unsigned mode.
+const rewriteUri = async (
+  target: string,
+  auth?: RewriteAuth
+): Promise<string> => {
+  if (auth?.kind === "signed") {
+    const sig = await signTarget(auth.secret, "hls", auth.exp, target);
+    return createSignedProxyUrl(target, auth.exp, sig);
+  }
+  return createProxyUrl(target, auth?.apiKey);
+};
 
 export const extractUrlParts = (finalUrl: string): UrlParts => {
   try {
@@ -98,12 +122,12 @@ export const buildCompleteUrl = (
     searchParams
   );
 
-const processLine = (
+const processLine = async (
   line: string,
   parts: UrlParts,
   searchParams: URLSearchParams,
-  apiKey?: string
-): string => {
+  auth?: RewriteAuth
+): Promise<string> => {
   if (!line) return line;
 
   const cleanLine = line.trim();
@@ -114,52 +138,58 @@ const processLine = (
       return cleanLine;
     }
 
-    return cleanLine.replace(GENERIC_URI_REGEX, (_, uri) => {
-      const fullUrl = buildCompleteUrl(uri, parts, searchParams);
-      return `URI="${createProxyUrl(fullUrl, apiKey)}"`;
-    });
+    const matches = [...cleanLine.matchAll(GENERIC_URI_REGEX)];
+    const rewritten = await Promise.all(
+      matches.map((match) =>
+        rewriteUri(
+          buildCompleteUrl(match.groups?.uri ?? "", parts, searchParams),
+          auth
+        )
+      )
+    );
+    let result = "";
+    let lastIndex = 0;
+    for (const [index, match] of matches.entries()) {
+      result += cleanLine.slice(lastIndex, match.index);
+      result += `URI="${rewritten[index]}"`;
+      lastIndex = match.index + match[0].length;
+    }
+    return result + cleanLine.slice(lastIndex);
   }
 
-  return createProxyUrl(
-    buildCompleteUrl(cleanLine, parts, searchParams),
-    apiKey
-  );
+  return rewriteUri(buildCompleteUrl(cleanLine, parts, searchParams), auth);
 };
 
-const createHlsTransformer = (parts: UrlParts, apiKey?: string) => {
+const createHlsTransformer = (parts: UrlParts, auth?: RewriteAuth) => {
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const searchParams = new URLSearchParams(parts.search);
   let buffer = "";
 
   return new TransformStream({
-    transform(chunk, controller) {
+    async transform(chunk, controller) {
       buffer += decoder.decode(chunk, { stream: true });
 
-      const lines: string[] = [];
+      const rawLines: string[] = [];
       let start = 0;
       let boundary = buffer.indexOf("\n", start);
       while (boundary !== -1) {
-        lines.push(
-          processLine(
-            buffer.slice(start, boundary),
-            parts,
-            searchParams,
-            apiKey
-          )
-        );
+        rawLines.push(buffer.slice(start, boundary));
         start = boundary + 1;
         boundary = buffer.indexOf("\n", start);
       }
+      const lines = await Promise.all(
+        rawLines.map((line) => processLine(line, parts, searchParams, auth))
+      );
       buffer = buffer.slice(start);
 
       if (lines.length > 0) {
         controller.enqueue(encoder.encode(`${lines.join("\n")}\n`));
       }
     },
-    flush(controller) {
+    async flush(controller) {
       if (buffer) {
-        const processed = processLine(buffer, parts, searchParams, apiKey);
+        const processed = await processLine(buffer, parts, searchParams, auth);
         controller.enqueue(encoder.encode(processed));
       }
     },
@@ -170,7 +200,7 @@ export const processResponseBody = (
   response: Response,
   contentType: string,
   finalUrl: string,
-  apiKey?: string
+  auth?: RewriteAuth
 ): ReadableStream<Uint8Array> => {
   const stream = response.body;
   if (!stream) return createEmptyStream();
@@ -188,5 +218,5 @@ export const processResponseBody = (
   if (!urlParts.baseUrl) {
     return stream;
   }
-  return stream.pipeThrough(createHlsTransformer(urlParts, apiKey));
+  return stream.pipeThrough(createHlsTransformer(urlParts, auth));
 };

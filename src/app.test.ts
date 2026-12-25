@@ -213,3 +213,215 @@ describe("api key auth", () => {
     }
   });
 });
+
+describe("signed url auth", () => {
+  const signingEnv = { API_KEY: "secret-key", SIGNING_SECRET: "sign-secret" };
+  const now = () => Math.floor(Date.now() / 1000);
+
+  const signedPath = async (
+    type: "hls" | "media",
+    target: string,
+    exp: number,
+    secret = "sign-secret"
+  ) => {
+    const { signTarget } = await import("./signing");
+    const sig = await signTarget(secret, type, exp, target);
+    return `/${type}?url=${encodeURIComponent(target)}&exp=${exp}&sig=${sig}`;
+  };
+
+  const stubFetch = (response: Response) => {
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  it("accepts a valid signed media url", async () => {
+    const target = "https://cdn.example.com/images/poster.jpg";
+    const fetchMock = stubFetch(
+      new Response(new Uint8Array([255, 216]), {
+        headers: { "Content-Type": "image/jpeg" },
+      })
+    );
+    try {
+      const res = await app.request(
+        await signedPath("media", target, now() + 3600),
+        undefined,
+        signingEnv
+      );
+      expect(res.status).toBe(200);
+      // Auth params never reach the upstream.
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(target);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects unsigned, wrongly signed and tampered requests", async () => {
+    const target = "https://cdn.example.com/live/index.m3u8";
+    const exp = now() + 3600;
+    const valid = await signedPath("hls", target, exp);
+    const cases = [
+      `/hls?url=${encodeURIComponent(target)}`,
+      `/hls?url=${encodeURIComponent(target)}&exp=${exp}`,
+      `/hls?url=${encodeURIComponent(target)}&sig=abc`,
+      await signedPath("hls", target, exp, "wrong-secret"),
+      // Signature minted for media replayed against hls.
+      await signedPath("media", target, exp).then((path) =>
+        path.replace("/media?", "/hls?")
+      ),
+      // Target swapped after signing.
+      valid.replace(
+        encodeURIComponent(target),
+        encodeURIComponent("https://cdn.example.com/live/other.m3u8")
+      ),
+    ];
+    const responses = await Promise.all(
+      cases.map((path) => app.request(path, undefined, signingEnv))
+    );
+    for (const res of responses) {
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it("rejects expired and absurdly far expiry", async () => {
+    const target = "https://cdn.example.com/live/index.m3u8";
+    const paths = await Promise.all(
+      [now() - 1, now() + 24 * 3600 + 60].map((exp) =>
+        signedPath("hls", target, exp)
+      )
+    );
+    const responses = await Promise.all(
+      paths.map((path) => app.request(path, undefined, signingEnv))
+    );
+    for (const res of responses) {
+      expect(res.status).toBe(401);
+    }
+  });
+
+  it("rejects a correct ?key= once signing is active", async () => {
+    const target = "https://cdn.example.com/live/index.m3u8";
+    const res = await app.request(
+      `/hls?key=secret-key&url=${encodeURIComponent(target)}`,
+      undefined,
+      signingEnv
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it("accepts the header key server-to-server and signs rewrites", async () => {
+    const playlist = "#EXTM3U\n#EXTINF:9.0,\nsegment1.ts\n";
+    stubFetch(
+      new Response(playlist, {
+        headers: { "Content-Type": "application/vnd.apple.mpegurl" },
+      })
+    );
+    try {
+      const res = await app.request(
+        `/hls?url=${encodeURIComponent(
+          "https://cdn.example.com/live/index.m3u8"
+        )}`,
+        { headers: { "X-API-Key": "secret-key" } },
+        signingEnv
+      );
+      expect(res.status).toBe(200);
+      const line = (await res.text()).split("\n")[2] ?? "";
+      expect(line).not.toContain("key=");
+      const rewritten = new URL(line, "https://proxy.example.com");
+      expect(rewritten.searchParams.get("url")).toBe(
+        "https://cdn.example.com/live/segment1.ts"
+      );
+      expect(Number(rewritten.searchParams.get("exp"))).toBeGreaterThan(now());
+      expect(rewritten.searchParams.get("sig")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("signs every rewritten playlist uri with the incoming exp", async () => {
+    const { verifySignedRequest } = await import("./signing");
+    const target = "https://cdn.example.com/live/master.m3u8?token=up";
+    const exp = now() + 3600;
+    const playlist = [
+      "#EXTM3U",
+      '#EXT-X-KEY:METHOD=AES-128,URI="enc.key"',
+      '#EXT-X-MAP:URI="init.mp4"',
+      "#EXT-X-STREAM-INF:BANDWIDTH=800000",
+      "variant/index.m3u8",
+      "#EXTINF:9.0,",
+      "segment1.ts",
+      "",
+    ].join("\n");
+    const fetchMock = stubFetch(
+      new Response(playlist, {
+        headers: { "Content-Type": "application/vnd.apple.mpegurl" },
+      })
+    );
+    try {
+      const res = await app.request(
+        await signedPath("hls", target, exp),
+        undefined,
+        signingEnv
+      );
+      expect(res.status).toBe(200);
+      // The upstream fetch carries only the target, no exp/sig/key.
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(target);
+
+      const body = await res.text();
+      expect(body).not.toContain("&key=");
+      const rewrittenUris = [...body.matchAll(/\/hls\?url=[^"\s]+/gu)].map(
+        (match) => match[0]
+      );
+      expect(rewrittenUris).toHaveLength(4);
+      await Promise.all(
+        rewrittenUris.map(async (uri) => {
+          const parsed = new URL(uri, "https://proxy.example.com");
+          const rewrittenTarget = parsed.searchParams.get("url") ?? "";
+          // Upstream playlist query token propagates same-origin, auth
+          // params of the incoming request do not leak into the target.
+          expect(rewrittenTarget).toContain("token=up");
+          expect(rewrittenTarget).not.toContain("sig=");
+          expect(parsed.searchParams.get("exp")).toBe(String(exp));
+          await expect(
+            verifySignedRequest(
+              "sign-secret",
+              "hls",
+              parsed.searchParams.get("exp") ?? undefined,
+              parsed.searchParams.get("sig") ?? undefined,
+              rewrittenTarget,
+              now()
+            )
+          ).resolves.toBe(exp);
+        })
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps legacy ?key= auth when SIGNING_SECRET is not set", async () => {
+    const res = await app.request("/?key=secret-key", undefined, {
+      API_KEY: "secret-key",
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it("stays open when neither secret is set", async () => {
+    const target = "https://cdn.example.com/live/index.m3u8";
+    stubFetch(
+      new Response("#EXTM3U\nsegment1.ts\n", {
+        headers: { "Content-Type": "application/vnd.apple.mpegurl" },
+      })
+    );
+    try {
+      const res = await app.request(`/hls?url=${encodeURIComponent(target)}`);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain(
+        `/hls?url=${encodeURIComponent(
+          "https://cdn.example.com/live/segment1.ts"
+        )}`
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

@@ -3,8 +3,9 @@ import { cors } from "hono/cors";
 import { apiKeyAuth } from "./middleware/api-key";
 import { HlsController } from "./modules/hls/hls.controller";
 import { MediaController } from "./modules/media/media.controller";
+import type { ProxyAuthVariables } from "./signing";
 
-export const app = new Hono();
+export const app = new Hono<{ Variables: ProxyAuthVariables }>();
 
 app.use(
   "*",
