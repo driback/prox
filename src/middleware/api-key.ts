@@ -25,6 +25,31 @@ const proxyTypeForPath = (path: string): ProxyType | null => {
 // API_KEY is set the key may arrive via header or ?key=, and when neither
 // secret is set authentication is disabled (Fastly has no env, so auth
 // only applies on Cloudflare).
+//
+// POST /fetch (general egress) is the exception: it always fails closed.
+// It accepts either shared secret in a header — X-Signing-Secret matching
+// SIGNING_SECRET (the value server callers already hold for signing), or
+// X-API-Key matching API_KEY — never a ?key= query parameter, and it is
+// rejected outright when neither secret is configured, so it can never
+// become an open proxy on an unauthenticated deployment.
+const matchesSecret = (
+  provided: string | undefined,
+  secret: string | undefined
+): boolean =>
+  Boolean(secret) &&
+  Boolean(provided) &&
+  safeEqual(provided ?? "", secret ?? "");
+
+// /fetch accepts either shared secret in its header; see above.
+const isFetchAuthorized = (
+  headerKey: string | undefined,
+  signingHeader: string | undefined,
+  apiKey: string | undefined,
+  signingSecret: string | undefined
+): boolean =>
+  matchesSecret(headerKey, apiKey) ||
+  matchesSecret(signingHeader, signingSecret);
+
 export const apiKeyAuth: MiddlewareHandler<{
   Variables: ProxyAuthVariables;
 }> = async (c, next) => {
@@ -34,10 +59,21 @@ export const apiKeyAuth: MiddlewareHandler<{
   const type = proxyTypeForPath(c.req.path);
 
   const headerKey = c.req.header("x-api-key");
-  const headerAuthorized =
-    Boolean(apiKey) &&
-    Boolean(headerKey) &&
-    safeEqual(headerKey ?? "", apiKey ?? "");
+  const headerAuthorized = matchesSecret(headerKey, apiKey);
+
+  if (c.req.path === "/fetch") {
+    const authorized = isFetchAuthorized(
+      headerKey,
+      c.req.header("x-signing-secret"),
+      apiKey,
+      signingSecret
+    );
+    if (!authorized) {
+      return c.text("Unauthorized", 401);
+    }
+    await next();
+    return;
+  }
 
   if (signingSecret && type) {
     if (headerAuthorized) {

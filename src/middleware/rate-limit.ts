@@ -31,6 +31,10 @@ const hashTarget = async (target: string): Promise<string> => {
 // Limits live in wrangler.toml; counters are per Cloudflare location and
 // approximate, which is fine for abuse protection.
 //
+// POST /fetch is covered by the per-IP limiter only: its target lives in
+// the JSON body, not the query string, so the per-target limiter (keyed
+// on ?url=) does not apply to it.
+//
 // Runs after apiKeyAuth, so only authenticated requests are counted.
 // Without a cf-connecting-ip header (dev/test, non-Cloudflare runtimes)
 // there is no trustworthy client identity to key on, so limiting is
@@ -39,7 +43,11 @@ const hashTarget = async (target: string): Promise<string> => {
 export const rateLimit: MiddlewareHandler<{
   Variables: ProxyAuthVariables;
 }> = async (c, next) => {
-  if (c.req.path !== "/media" && c.req.path !== "/hls") {
+  if (
+    c.req.path !== "/media" &&
+    c.req.path !== "/hls" &&
+    c.req.path !== "/fetch"
+  ) {
     await next();
     return;
   }
