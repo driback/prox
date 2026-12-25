@@ -1,5 +1,6 @@
 import { createFactory } from "hono/factory";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { ProxyAuthVariables } from "../../signing";
 import { parseTargetUrl } from "../../url";
 import { processResponseBody } from "./hls.utils";
 
@@ -16,7 +17,7 @@ const HLS_CONTENT_TYPES = new Set([
   "application/octet-stream",
 ]);
 
-const factory = createFactory();
+const factory = createFactory<{ Variables: ProxyAuthVariables }>();
 
 const sanitizeContentType = (
   isM3u8: boolean,
@@ -125,7 +126,7 @@ export const HlsController = factory.createHandlers(async (c) => {
       upstream,
       contentType,
       finalUrl,
-      c.req.query("key") ?? undefined
+      c.get("rewriteAuth")
     );
 
     return new Response(stream, {
