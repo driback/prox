@@ -16,9 +16,9 @@ export interface ProxyAuthVariables {
 // leaked URL cannot be minted with an absurd expiry.
 export const MAX_EXP_AHEAD_SECONDS = 24 * 3600;
 
-// Rewritten URIs minted for header-authenticated requests stay valid 6-7h:
-// expiry is bucketed to the next hour boundary after +6h, matching mavesx.
-const REWRITE_TTL_SECONDS = 6 * 3600;
+// Rewritten URIs minted for header-authenticated requests stay valid 1-2h:
+// expiry is bucketed to the next hour boundary after +1h, matching mavesx.
+const REWRITE_TTL_SECONDS = 3600;
 
 export const rewriteExpiry = (nowSeconds: number): number =>
   Math.ceil((nowSeconds + REWRITE_TTL_SECONDS) / 3600) * 3600;

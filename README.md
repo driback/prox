@@ -7,6 +7,7 @@ Media and HLS streaming proxy built with TypeScript and [Hono](https://hono.dev)
 - HLS playlist proxying with automatic URI rewriting (segments, keys, maps, variants) routed back through the proxy
 - Media file proxy with content-type validation, Range/seek support, and a 1 GB size limit
 - CORS enabled for browser-based playback
+- Authenticated general-purpose HTTPS egress (`POST /fetch`) for server-to-server callers
 - Dual-platform: shared app with per-platform entrypoints (`src/index.cloudflare.ts`, `src/index.fastly.ts`)
 
 ## Endpoints
@@ -19,13 +20,54 @@ Fetches an HLS playlist, rewrites every URI it contains so playback continues th
 
 Proxies a single media file. Only `http`/`https` targets whose response has a known media content type (video, audio, image) are served; anything else is rejected with `415`.
 
+### `POST /fetch` (authenticated egress)
+
+General-purpose server-to-server egress to any public HTTPS target — no host allowlist. It always fails closed: the caller must send a shared secret in a header, either `X-Signing-Secret` matching the worker's `SIGNING_SECRET` (the same value the signing client already holds) or `X-API-Key` matching `API_KEY`. A `?key=` query parameter is never accepted, and when neither secret is configured every `/fetch` request is `401`, so this can never become an open proxy. It is not CORS-enabled and must never be called from a browser.
+
+Request (`Content-Type: application/json`):
+
+```json
+{
+  "url": "https://api.example.com/path?query=1",
+  "method": "GET",
+  "headers": { "Cookie": "session=...", "User-Agent": "..." },
+  "body": "optional text body (or \"bodyBase64\": \"...\" for binary)",
+  "redirect": "manual",
+  "timeoutMs": 20000
+}
+```
+
+- `url` (required): `https` only, no embedded credentials; loopback/private/link-local/reserved IP literals, `localhost`, `*.local`, `*.internal` and single-label hostnames are rejected with `400`.
+- `method`: `GET` (default), `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`. `GET`/`HEAD` cannot carry a body.
+- `headers`: string or string-array values, forwarded as-is except hop-by-hop headers, `Host`, `cf-*`/`proxy-*`, client-IP headers, and the proxy's own `X-API-Key`/`X-Signing-Secret` (dropped, never leaked upstream).
+- `body` / `bodyBase64`: mutually exclusive, 10 MiB maximum.
+- `redirect`: `manual` (default — 3xx is returned to the caller, including its `Set-Cookie`), `follow`, or `error`.
+- `timeoutMs`: 1000–30000, default 20000.
+
+Response: HTTP `200` with a JSON envelope whenever the upstream fetch completed, whatever the upstream status; proxy-side failures use `400`/`401`/`413`/`429`/`502`/`504` with `{ "error": "..." }`.
+
+```json
+{
+  "status": 200,
+  "statusText": "OK",
+  "url": "https://api.example.com/path?query=1",
+  "headers": { "content-type": "application/json" },
+  "setCookie": ["session=...; Path=/; HttpOnly"],
+  "contentType": "application/json",
+  "body": "{\"ok\":true}",
+  "bodyEncoding": "text"
+}
+```
+
+`headers` uses lowercased names and excludes `set-cookie` (returned separately as the multi-value `setCookie` array), `content-length` and `content-encoding`. Textual bodies (JSON included) are returned as `bodyEncoding: "text"`; anything else is `"base64"`. Response bodies over 10 MiB are rejected with `413`.
+
 ## Known build-time advisories
 
 `pnpm audit` reports `node-tar` advisories from `@fastly/js-compute`'s toolchain dependency. These are accepted: `tar` runs only during local builds to extract Fastly's published toolchain archives over HTTPS, and no patched version (`>=8.0.0`) is compatible with the current toolchain.
 
 ## Authentication
 
-Two optional secrets, both Cloudflare-only (the Fastly Compute runtime does not provide environment variables, so authentication only applies on Cloudflare unless the value is provided by the platform integration). When neither is set, authentication is disabled.
+Two optional secrets, both Cloudflare-only (the Fastly Compute runtime does not provide environment variables, so authentication only applies on Cloudflare unless the value is provided by the platform integration). When neither is set, authentication is disabled for `/media` and `/hls` — but `POST /fetch` still fails closed with `401` (see its endpoint section).
 
 ### Signed URLs (recommended)
 
@@ -72,6 +114,9 @@ API_KEY=dev-secret
 - Only `http` and `https` target URLs are accepted; other schemes are rejected with `400`.
 - `/hls` sanitizes upstream content types: unknown types are served as `application/octet-stream` with `X-Content-Type-Options: nosniff`, so upstream HTML can never execute on the proxy domain.
 - Query strings from the playlist URL (e.g. auth tokens) are only propagated to rewritten URIs on the same origin; they are never sent to third-party hosts referenced by the playlist.
+- Rate limiting (Cloudflare only): authenticated `/media`, `/hls` and `/fetch` requests are capped per client IP (600/minute); `/media` and `/hls` are additionally capped per IP+target (180/minute, keyed on a hash of the target URL — `/fetch` targets live in the JSON body, so only the per-IP cap applies there) via Workers Rate Limiting bindings in `wrangler.toml`; exceeding either returns `429` with `Retry-After: 60`. Counters are per Cloudflare location and approximate. Without the bindings (Fastly, dev) or without a `cf-connecting-ip` header, limiting is skipped. This brakes replay/hotlinking of a leaked signed URL until it expires.
+- The root path `/` returns `404`; only `/media`, `/hls` and `POST /fetch` are served.
+- `/fetch` is authenticated egress, not an open proxy: header secret required, HTTPS-only, non-public IP literals and intranet hostnames rejected, redirects manual by default, 10 MiB body caps. Hostnames are not DNS-resolved before fetching; the Workers fetch platform is the boundary for names resolving to non-public addresses.
 - Optional authentication: set `SIGNING_SECRET` for short-lived signed URLs (recommended) and/or `API_KEY` for server-to-server header auth (see above). A leaked signed URL only works for its one target until `exp`; a leaked static key in a browser URL works for any target until rotated.
 
 ## Tech stack
@@ -111,10 +156,10 @@ pnpm test              # vitest run
 ### Cloudflare Workers
 
 ```bash
-pnpm deploy:cloudflare
+pnpm deploy:cloudflare   # wrangler deploy src/index.cloudflare.ts
 ```
 
-Configuration lives in `wrangler.toml` (compatibility date, bindings, placement).
+Configuration lives in `wrangler.toml` (worker name `proxy`, compatibility date, smart placement, observability, and the `IP_RATE_LIMITER` / `TARGET_RATE_LIMITER` rate-limit bindings). No new bindings are needed for `/fetch`; it reuses the existing secrets — `SIGNING_SECRET` (required for signed URLs and accepted by `/fetch` via `X-Signing-Secret`) and optionally `API_KEY` (accepted by `/fetch` via `X-API-Key`) — set with `wrangler secret put <name>` as shown under Authentication. `/fetch` is effectively Cloudflare-only: Fastly provides no env secrets, so it always returns `401` there.
 
 ### Fastly Compute
 

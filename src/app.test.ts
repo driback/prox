@@ -2,10 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { app } from "./app";
 
 describe("GET /", () => {
-  it("returns the root text", async () => {
+  it("returns 404, there is no root page", async () => {
     const res = await app.request("/");
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toBe("Hono!!");
+    expect(res.status).toBe(404);
   });
 });
 
@@ -120,8 +119,8 @@ describe("api key auth", () => {
 
   it("accepts the correct key via query param", async () => {
     const res = await app.request("/?key=secret-key", undefined, env);
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toBe("Hono!!");
+    // Auth passed (not 401); the root path itself is 404.
+    expect(res.status).toBe(404);
   });
 
   it("accepts the correct key via header", async () => {
@@ -130,13 +129,12 @@ describe("api key auth", () => {
       { headers: { "X-API-Key": "secret-key" } },
       env
     );
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toBe("Hono!!");
+    expect(res.status).toBe(404);
   });
 
   it("allows requests when API_KEY is not configured", async () => {
-    const res = await app.request("/");
-    expect(res.status).toBe(200);
+    const res = await app.request("/media");
+    expect(res.status).toBe(400);
   });
 
   it("serves CORS preflight without a key when API_KEY is set", async () => {
@@ -330,7 +328,9 @@ describe("signed url auth", () => {
       expect(rewritten.searchParams.get("url")).toBe(
         "https://cdn.example.com/live/segment1.ts"
       );
-      expect(Number(rewritten.searchParams.get("exp"))).toBeGreaterThan(now());
+      const exp = Number(rewritten.searchParams.get("exp"));
+      expect(exp).toBeGreaterThan(now() + 3500);
+      expect(exp).toBeLessThanOrEqual(now() + 7200);
       expect(rewritten.searchParams.get("sig")).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
@@ -402,7 +402,8 @@ describe("signed url auth", () => {
     const res = await app.request("/?key=secret-key", undefined, {
       API_KEY: "secret-key",
     });
-    expect(res.status).toBe(200);
+    // Auth passed (not 401); the root path itself is 404.
+    expect(res.status).toBe(404);
   });
 
   it("stays open when neither secret is set", async () => {
@@ -420,6 +421,131 @@ describe("signed url auth", () => {
           "https://cdn.example.com/live/segment1.ts"
         )}`
       );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("rate limiting", () => {
+  const target = "https://cdn.example.com/poster.jpg?token=upstream-secret";
+  const mediaPath = `/media?url=${encodeURIComponent(target)}`;
+  const ipHeaders = { "cf-connecting-ip": "203.0.113.7" };
+
+  const stubUpstream = () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response("image", { headers: { "Content-Type": "image/jpeg" } })
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  it("passes under the limit and keys per IP and per hashed target", async () => {
+    const ipLimiter = { limit: vi.fn().mockResolvedValue({ success: true }) };
+    const targetLimiter = {
+      limit: vi.fn().mockResolvedValue({ success: true }),
+    };
+    stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          IP_RATE_LIMITER: ipLimiter,
+          TARGET_RATE_LIMITER: targetLimiter,
+        }
+      );
+      expect(res.status).toBe(200);
+      expect(ipLimiter.limit).toHaveBeenCalledWith({ key: "203.0.113.7" });
+      const targetKey = targetLimiter.limit.mock.calls[0]?.[0]?.key as string;
+      expect(targetKey.startsWith("203.0.113.7:")).toBe(true);
+      expect(targetKey).not.toContain("cdn.example.com");
+      expect(targetKey).not.toContain("upstream-secret");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns 429 with Retry-After when the per-IP limit is exceeded", async () => {
+    const ipLimiter = { limit: vi.fn().mockResolvedValue({ success: false }) };
+    const fetchMock = stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          IP_RATE_LIMITER: ipLimiter,
+        }
+      );
+      expect(res.status).toBe(429);
+      expect(res.headers.get("Retry-After")).toBe("60");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns 429 when the per-target limit is exceeded", async () => {
+    const targetLimiter = {
+      limit: vi.fn().mockResolvedValue({ success: false }),
+    };
+    const fetchMock = stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          TARGET_RATE_LIMITER: targetLimiter,
+        }
+      );
+      expect(res.status).toBe(429);
+      expect(res.headers.get("Retry-After")).toBe("60");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps working without the bindings (Fastly/dev/test)", async () => {
+    stubUpstream();
+    try {
+      const res = await app.request(mediaPath, { headers: ipHeaders });
+      expect(res.status).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips limiting without a cf-connecting-ip header", async () => {
+    const ipLimiter = { limit: vi.fn().mockResolvedValue({ success: false }) };
+    stubUpstream();
+    try {
+      const res = await app.request(mediaPath, undefined, {
+        IP_RATE_LIMITER: ipLimiter,
+      });
+      expect(res.status).toBe(200);
+      expect(ipLimiter.limit).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("fails open when the binding errors", async () => {
+    const ipLimiter = {
+      limit: vi.fn().mockRejectedValue(new Error("binding down")),
+    };
+    stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          IP_RATE_LIMITER: ipLimiter,
+        }
+      );
+      expect(res.status).toBe(200);
     } finally {
       vi.unstubAllGlobals();
     }
