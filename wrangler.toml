@@ -29,3 +29,21 @@ head_sampling_rate = 1
 
 [placement]
 mode = "smart"
+
+# Rate limiting (see src/middleware/rate-limit.ts). Counters are per
+# Cloudflare location and approximate. Per-IP is generous for HLS
+# segments + thumbnail grids; per IP+target is tighter so hotlinking
+# one leaked signed URL hits the wall first.
+[[ratelimits]]
+name = "IP_RATE_LIMITER"
+namespace_id = "1001"
+[ratelimits.simple]
+limit = 600
+period = 60
+
+[[ratelimits]]
+name = "TARGET_RATE_LIMITER"
+namespace_id = "1002"
+[ratelimits.simple]
+limit = 180
+period = 60

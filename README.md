@@ -72,6 +72,7 @@ API_KEY=dev-secret
 - Only `http` and `https` target URLs are accepted; other schemes are rejected with `400`.
 - `/hls` sanitizes upstream content types: unknown types are served as `application/octet-stream` with `X-Content-Type-Options: nosniff`, so upstream HTML can never execute on the proxy domain.
 - Query strings from the playlist URL (e.g. auth tokens) are only propagated to rewritten URIs on the same origin; they are never sent to third-party hosts referenced by the playlist.
+- Rate limiting (Cloudflare only): authenticated `/media` and `/hls` requests are capped per client IP (600/minute) and per IP+target (180/minute, keyed on a hash of the target URL) via Workers Rate Limiting bindings in `wrangler.toml`; exceeding either returns `429` with `Retry-After: 60`. Counters are per Cloudflare location and approximate. Without the bindings (Fastly, dev) or without a `cf-connecting-ip` header, limiting is skipped. This brakes replay/hotlinking of a leaked signed URL until it expires.
 - The root path `/` returns `404`; only `/media` and `/hls` are served.
 - Optional authentication: set `SIGNING_SECRET` for short-lived signed URLs (recommended) and/or `API_KEY` for server-to-server header auth (see above). A leaked signed URL only works for its one target until `exp`; a leaked static key in a browser URL works for any target until rotated.
 

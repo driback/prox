@@ -426,3 +426,128 @@ describe("signed url auth", () => {
     }
   });
 });
+
+describe("rate limiting", () => {
+  const target = "https://cdn.example.com/poster.jpg?token=upstream-secret";
+  const mediaPath = `/media?url=${encodeURIComponent(target)}`;
+  const ipHeaders = { "cf-connecting-ip": "203.0.113.7" };
+
+  const stubUpstream = () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        new Response("image", { headers: { "Content-Type": "image/jpeg" } })
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  it("passes under the limit and keys per IP and per hashed target", async () => {
+    const ipLimiter = { limit: vi.fn().mockResolvedValue({ success: true }) };
+    const targetLimiter = {
+      limit: vi.fn().mockResolvedValue({ success: true }),
+    };
+    stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          IP_RATE_LIMITER: ipLimiter,
+          TARGET_RATE_LIMITER: targetLimiter,
+        }
+      );
+      expect(res.status).toBe(200);
+      expect(ipLimiter.limit).toHaveBeenCalledWith({ key: "203.0.113.7" });
+      const targetKey = targetLimiter.limit.mock.calls[0]?.[0]?.key as string;
+      expect(targetKey.startsWith("203.0.113.7:")).toBe(true);
+      expect(targetKey).not.toContain("cdn.example.com");
+      expect(targetKey).not.toContain("upstream-secret");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns 429 with Retry-After when the per-IP limit is exceeded", async () => {
+    const ipLimiter = { limit: vi.fn().mockResolvedValue({ success: false }) };
+    const fetchMock = stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          IP_RATE_LIMITER: ipLimiter,
+        }
+      );
+      expect(res.status).toBe(429);
+      expect(res.headers.get("Retry-After")).toBe("60");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("returns 429 when the per-target limit is exceeded", async () => {
+    const targetLimiter = {
+      limit: vi.fn().mockResolvedValue({ success: false }),
+    };
+    const fetchMock = stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          TARGET_RATE_LIMITER: targetLimiter,
+        }
+      );
+      expect(res.status).toBe(429);
+      expect(res.headers.get("Retry-After")).toBe("60");
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps working without the bindings (Fastly/dev/test)", async () => {
+    stubUpstream();
+    try {
+      const res = await app.request(mediaPath, { headers: ipHeaders });
+      expect(res.status).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("skips limiting without a cf-connecting-ip header", async () => {
+    const ipLimiter = { limit: vi.fn().mockResolvedValue({ success: false }) };
+    stubUpstream();
+    try {
+      const res = await app.request(mediaPath, undefined, {
+        IP_RATE_LIMITER: ipLimiter,
+      });
+      expect(res.status).toBe(200);
+      expect(ipLimiter.limit).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("fails open when the binding errors", async () => {
+    const ipLimiter = {
+      limit: vi.fn().mockRejectedValue(new Error("binding down")),
+    };
+    stubUpstream();
+    try {
+      const res = await app.request(
+        mediaPath,
+        { headers: ipHeaders },
+        {
+          IP_RATE_LIMITER: ipLimiter,
+        }
+      );
+      expect(res.status).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
