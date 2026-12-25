@@ -18,6 +18,7 @@ app.use(
 
 app.use("*", apiKeyAuth);
 
-app.get("/", (c) => c.text("Hono!!"));
+// No root page: the proxy only serves /media and /hls.
+app.get("/", (c) => c.text("Not Found", 404));
 app.get("/media", ...MediaController);
 app.get("/hls", ...HlsController);

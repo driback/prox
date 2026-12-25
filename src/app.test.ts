@@ -2,10 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { app } from "./app";
 
 describe("GET /", () => {
-  it("returns the root text", async () => {
+  it("returns 404, there is no root page", async () => {
     const res = await app.request("/");
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toBe("Hono!!");
+    expect(res.status).toBe(404);
   });
 });
 
@@ -120,8 +119,8 @@ describe("api key auth", () => {
 
   it("accepts the correct key via query param", async () => {
     const res = await app.request("/?key=secret-key", undefined, env);
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toBe("Hono!!");
+    // Auth passed (not 401); the root path itself is 404.
+    expect(res.status).toBe(404);
   });
 
   it("accepts the correct key via header", async () => {
@@ -130,13 +129,12 @@ describe("api key auth", () => {
       { headers: { "X-API-Key": "secret-key" } },
       env
     );
-    expect(res.status).toBe(200);
-    await expect(res.text()).resolves.toBe("Hono!!");
+    expect(res.status).toBe(404);
   });
 
   it("allows requests when API_KEY is not configured", async () => {
-    const res = await app.request("/");
-    expect(res.status).toBe(200);
+    const res = await app.request("/media");
+    expect(res.status).toBe(400);
   });
 
   it("serves CORS preflight without a key when API_KEY is set", async () => {
@@ -404,7 +402,8 @@ describe("signed url auth", () => {
     const res = await app.request("/?key=secret-key", undefined, {
       API_KEY: "secret-key",
     });
-    expect(res.status).toBe(200);
+    // Auth passed (not 401); the root path itself is 404.
+    expect(res.status).toBe(404);
   });
 
   it("stays open when neither secret is set", async () => {

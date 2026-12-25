@@ -72,6 +72,7 @@ API_KEY=dev-secret
 - Only `http` and `https` target URLs are accepted; other schemes are rejected with `400`.
 - `/hls` sanitizes upstream content types: unknown types are served as `application/octet-stream` with `X-Content-Type-Options: nosniff`, so upstream HTML can never execute on the proxy domain.
 - Query strings from the playlist URL (e.g. auth tokens) are only propagated to rewritten URIs on the same origin; they are never sent to third-party hosts referenced by the playlist.
+- The root path `/` returns `404`; only `/media` and `/hls` are served.
 - Optional authentication: set `SIGNING_SECRET` for short-lived signed URLs (recommended) and/or `API_KEY` for server-to-server header auth (see above). A leaked signed URL only works for its one target until `exp`; a leaked static key in a browser URL works for any target until rotated.
 
 ## Tech stack
