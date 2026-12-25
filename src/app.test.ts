@@ -330,7 +330,9 @@ describe("signed url auth", () => {
       expect(rewritten.searchParams.get("url")).toBe(
         "https://cdn.example.com/live/segment1.ts"
       );
-      expect(Number(rewritten.searchParams.get("exp"))).toBeGreaterThan(now());
+      const exp = Number(rewritten.searchParams.get("exp"));
+      expect(exp).toBeGreaterThan(now() + 3500);
+      expect(exp).toBeLessThanOrEqual(now() + 7200);
       expect(rewritten.searchParams.get("sig")).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
