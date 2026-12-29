@@ -1,66 +1,47 @@
 import { describe, expect, it } from "vitest";
-import { processResponseBody } from "./media.helper";
+import { resolveContentDisposition } from "./media.helper";
 
-const collectStream = async (
-  stream: ReadableStream<Uint8Array>
-): Promise<Uint8Array> => {
-  const reader = stream.getReader();
-  const parts: Uint8Array[] = [];
-  while (true) {
-    // biome-ignore lint/performance/noAwaitInLoops: stream reads must be sequential
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) parts.push(value);
-  }
-  const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
-  const result = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) {
-    result.set(part, offset);
-    offset += part.byteLength;
-  }
-  return result;
-};
-
-describe("media.helper processResponseBody", () => {
-  it("passes bodies under the limit through unchanged", async () => {
-    const body = new Uint8Array([1, 2, 3, 4, 5]);
-    const response = new Response(body);
-    const stream = processResponseBody(response, 10);
-
-    await expect(collectStream(stream)).resolves.toEqual(body);
+describe("media.helper resolveContentDisposition", () => {
+  it("passes a valid attachment filename through", () => {
+    expect(
+      resolveContentDisposition(
+        'attachment; filename="raka.plays-20261229-part002.mp4"'
+      )
+    ).toBe('attachment; filename="raka.plays-20261229-part002.mp4"');
   });
 
-  it("enforces the limit across accumulated chunks", async () => {
-    const chunks = [
-      new Uint8Array([1, 2, 3, 4]),
-      new Uint8Array([5, 6, 7, 8]),
-      new Uint8Array([9, 10, 11, 12]),
-    ];
-    const source = new ReadableStream<Uint8Array>({
-      start(controller) {
-        for (const chunk of chunks) controller.enqueue(chunk);
-        controller.close();
-      },
-    });
-    const response = new Response(source);
-    const stream = processResponseBody(response, 10);
-
-    await expect(collectStream(stream)).rejects.toThrow("File too large");
+  it("accepts an unquoted filename and bare attachment", () => {
+    expect(resolveContentDisposition("attachment; filename=video.mp4")).toBe(
+      'attachment; filename="video.mp4"'
+    );
+    expect(resolveContentDisposition("attachment")).toBe("attachment");
   });
 
-  it("streams chunks up to exactly the limit", async () => {
-    const body = new Uint8Array(10);
-    const response = new Response(body);
-    const stream = processResponseBody(response, 10);
-
-    await expect(collectStream(stream)).resolves.toEqual(body);
+  it("decodes filename* and emits an ASCII fallback", () => {
+    expect(
+      resolveContentDisposition("attachment; filename*=UTF-8''r%C3%A9kaman.mp4")
+    ).toBe(
+      "attachment; filename=\"r_kaman.mp4\"; filename*=UTF-8''r%C3%A9kaman.mp4"
+    );
   });
 
-  it("returns an empty stream for a null body", async () => {
-    const response = new Response(null);
-    const stream = processResponseBody(response, 10);
+  it("stays inline without an upstream attachment", () => {
+    expect(resolveContentDisposition(null)).toBe("inline");
+    expect(resolveContentDisposition("inline")).toBe("inline");
+    expect(resolveContentDisposition('inline; filename="video.mp4"')).toBe(
+      "inline"
+    );
+  });
 
-    await expect(collectStream(stream)).resolves.toEqual(new Uint8Array(0));
+  it("strips paths and rejects dangerous filenames", () => {
+    expect(
+      resolveContentDisposition('attachment; filename="../../etc/passwd"')
+    ).toBe('attachment; filename="passwd"');
+    expect(
+      resolveContentDisposition('attachment; filename="a.mp4\r\nX-Evil: 1"')
+    ).toBe("attachment");
+    expect(
+      resolveContentDisposition(`attachment; filename="${"a".repeat(300)}.mp4"`)
+    ).toBe("attachment");
   });
 });

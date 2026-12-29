@@ -42,7 +42,7 @@ describe("GET /media upstream responses", () => {
     expect(res.status).toBe(415);
   });
 
-  it("rejects oversized files with 413", async () => {
+  it("streams files larger than 1 GB without a 413", async () => {
     const upstream = new Response(new Uint8Array([1]), {
       headers: {
         "Content-Type": "video/mp4",
@@ -51,8 +51,35 @@ describe("GET /media upstream responses", () => {
     });
     const res = await withStubbedFetch(upstream, mediaUrl);
 
-    expect(res.status).toBe(413);
-    await expect(res.text()).resolves.toBe("File too large");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Length")).toBe(
+      String(2 * 1024 * 1024 * 1024)
+    );
+  });
+
+  it("forwards an upstream attachment disposition for downloads", async () => {
+    const upstream = new Response(new Uint8Array([1]), {
+      headers: {
+        "Content-Type": "video/mp4",
+        "Content-Disposition":
+          'attachment; filename="raka.plays-20261229-part002.mp4"',
+      },
+    });
+    const res = await withStubbedFetch(upstream, mediaUrl);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="raka.plays-20261229-part002.mp4"'
+    );
+  });
+
+  it("stays inline when upstream sends no attachment", async () => {
+    const upstream = new Response(new Uint8Array([1]), {
+      headers: { "Content-Type": "video/mp4" },
+    });
+    const res = await withStubbedFetch(upstream, mediaUrl);
+
+    expect(res.headers.get("Content-Disposition")).toBe("inline");
   });
 
   it("proxies a valid media response with passthrough headers", async () => {
