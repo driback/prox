@@ -17,7 +17,7 @@
     "@fastly/compute-js-context": "^0.6.1",
     "@fastly/hono-fastly-compute": "^0.4.0",
     "@fastly/js-compute": "^4.4.2",
-    "hono": "^4.13.23"
+    "hono": "^4.13.28"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
