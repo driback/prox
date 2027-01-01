@@ -5,7 +5,7 @@ Media and HLS streaming proxy built with TypeScript and [Hono](https://hono.dev)
 ## Features
 
 - HLS playlist proxying with automatic URI rewriting (segments, keys, maps, variants) routed back through the proxy
-- Media file proxy with content-type validation, Range/seek support, and a 1 GB size limit
+- Media file proxy with content-type validation and Range/seek support; responses stream without a size cap
 - CORS enabled for browser-based playback
 - Authenticated general-purpose HTTPS egress (`POST /fetch`) for server-to-server callers
 - Dual-platform: shared app with per-platform entrypoints (`src/index.cloudflare.ts`, `src/index.fastly.ts`)
@@ -18,7 +18,7 @@ Fetches an HLS playlist, rewrites every URI it contains so playback continues th
 
 ### `GET /media?url=<encoded-url>`
 
-Proxies a single media file. Only `http`/`https` targets whose response has a known media content type (video, audio, image) are served; anything else is rejected with `415`.
+Proxies a single media file. Only `http`/`https` targets whose response has a known media content type (video, audio, image) are served; anything else is rejected with `415`. Responses stream without a size cap, so multi-GB files and Range seeks both work. A valid upstream `Content-Disposition: attachment` (for example from a presigned S3 download URL) is forwarded with a sanitized filename so downloads keep their name; otherwise the response is `inline` for playback.
 
 ### `POST /fetch` (authenticated egress)
 

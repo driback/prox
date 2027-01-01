@@ -1,5 +1,6 @@
 {
   "name": "prox",
+  "packageManager": "pnpm@10.34.10",
   "scripts": {
     "build:fastly": "js-compute-runtime src/index.fastly.ts bin/main.wasm",
     "bump:deps": "pnpm update --latest",

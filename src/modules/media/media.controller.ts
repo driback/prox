@@ -1,8 +1,8 @@
 import { createFactory } from "hono/factory";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { parseTargetUrl } from "../../url";
-import { MAX_FILE_SIZE, MEDIA_CONTENT_TYPES } from "./media.constant";
-import { processResponseBody } from "./media.helper";
+import { MEDIA_CONTENT_TYPES } from "./media.constant";
+import { resolveContentDisposition } from "./media.helper";
 
 const factory = createFactory();
 
@@ -50,14 +50,11 @@ export const MediaController = factory.createHandlers(async (c) => {
       return c.text("Unsupported Media Type", 415);
     }
 
-    const contentLength = upstream.headers.get("content-length");
-    if (contentLength && Number.parseInt(contentLength, 10) > MAX_FILE_SIZE) {
-      return c.text("File too large", 413);
-    }
-
     const headers = new Headers({
       "Cache-Control": "public, max-age=86400, must-revalidate",
-      "Content-Disposition": "inline",
+      "Content-Disposition": resolveContentDisposition(
+        upstream.headers.get("content-disposition")
+      ),
       Vary: "Range",
     });
 
@@ -72,7 +69,7 @@ export const MediaController = factory.createHandlers(async (c) => {
       if (value) headers.set(key, value);
     }
 
-    return new Response(processResponseBody(upstream), {
+    return new Response(upstream.body, {
       status: upstream.status === 206 ? 206 : 200,
       headers,
     });
